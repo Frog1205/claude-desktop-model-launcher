@@ -1,0 +1,11 @@
+# 运行时状态与密钥（config 里可能存明文 key，绝不入库）
+config/
+logs/
+
+# Python
+__pycache__/
+*.pyc
+
+# QA / 调试残留
+_fail.json
+_launch_req.json
