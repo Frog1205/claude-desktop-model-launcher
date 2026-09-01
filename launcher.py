@@ -10,6 +10,8 @@ import http.client
 import json
 import logging
 import os
+import queue
+import subprocess
 import sys
 import threading
 import time
@@ -24,6 +26,44 @@ log = logging.getLogger("launcher")
 
 _mutation_lock = threading.Lock()
 _index_html_cache = {"mtime": None, "body": b""}
+
+
+_ui_queue = queue.Queue()
+
+
+def _open_gui_window(url: str) -> None:
+    """以原生窗口打开 GUI：tkinter 界面（系统 Python 自带，无 pip 依赖）。
+    tkinter 不可用或运行失败时退回 Edge 应用模式，再退默认浏览器。"""
+    try:
+        port = int(url.rstrip("/").rsplit(":", 1)[1])
+    except (ValueError, IndexError):
+        port = core.DEFAULT_PORT
+    try:
+        import gui  # 延迟导入：--no-browser 场景不需要 tkinter
+    except Exception:
+        log.warning("tkinter 界面不可用，退回 Edge 应用模式", exc_info=True)
+        _open_edge_app(url)
+        return
+    try:
+        gui.run(port, _ui_queue)
+    except Exception:
+        log.critical("tkinter 界面运行失败，退回 Edge 应用模式", exc_info=True)
+        _open_edge_app(url)
+
+
+def _open_edge_app(url: str) -> None:
+    """Edge 应用模式窗口（无地址栏/标签页）；Edge 不可用时退回默认浏览器。"""
+    for exe in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"):
+        if os.path.isfile(exe):
+            try:
+                subprocess.Popen([exe, f"--app={url}", "--window-size=1180,800"])
+                log.info("Edge 应用模式窗口已打开: %s", url)
+                return
+            except OSError:
+                log.warning("Edge 应用模式启动失败，退回默认浏览器", exc_info=True)
+                break
+    webbrowser.open(url)
 
 
 class LauncherServer(ThreadingHTTPServer):
@@ -82,6 +122,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _serve_favicon(self):
+        """窗口/任务栏图标：web/icon.ico（Edge 应用模式窗口按页面 favicon 显示）。"""
+        ico = core.INDEX_HTML.parent / "icon.ico"
+        try:
+            data = ico.read_bytes()
+        except OSError:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "image/x-icon")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     # ---- 路由 ----
 
     def do_GET(self):  # noqa: D102
@@ -89,6 +146,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/":
                 self._serve_index()
+            elif path == "/favicon.ico":
+                self._serve_favicon()
+            elif path == "/api/presets":
+                self._api_presets()
             elif path == "/api/ping":
                 self._send_json({"app": core.APP_NAME, "version": core.APP_VERSION})
             elif path == "/api/status":
@@ -113,7 +174,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "请求体不是合法 JSON"}, 400)
             return
         try:
-            if path == "/api/profiles":
+            if path == "/api/focus":
+                _ui_queue.put(("focus",))
+                self._send_json({"ok": True})
+            elif path == "/api/profiles":
                 self._api_profile_save(body)
             elif path == "/api/launch":
                 self._api_launch(body)
@@ -174,6 +238,22 @@ class Handler(BaseHTTPRequestHandler):
             "lastError": state.get("lastError"),
             "version": core.APP_VERSION,
         })
+
+    def _api_presets(self):
+        # 预设模板：minimax/deepseek 的模型槽位按网关实际路由名回填
+        # （与 desktop.GATEWAY_ROUTE_MODELS 保持同一事实来源），
+        # 避免前端展示含厂商词的模型名误导用户。
+        data = json.loads(json.dumps(core.PRESETS))
+        for key in ("minimax", "deepseek"):
+            routes = desktop.GATEWAY_ROUTE_MODELS.get(key) or {}
+            if routes:
+                p = data[key]
+                p["model"] = routes.get("main", "")
+                p["opusModel"] = routes.get("opus", "")
+                p["sonnetModel"] = routes.get("sonnet", "")
+                p["haikuModel"] = routes.get("haiku", "")
+                p["subagentModel"] = routes.get("main", "")
+        self._send_json(data)
 
     def _api_profiles_get(self):
         store = core.load_profiles()
@@ -387,6 +467,17 @@ def _ping_ours(port: int) -> bool:
         return False
 
 
+def _focus_existing(port: int) -> None:
+    """通知已有实例把 GUI 窗口唤到前台（POST /api/focus）。"""
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        conn.request("POST", "/api/focus")
+        conn.getresponse().read()
+        conn.close()
+    except Exception:
+        log.warning("通知已有实例聚焦窗口失败", exc_info=True)
+
+
 def bind_server(preferred_port: int):
     """绑定端口。返回 (server, port)；若自身实例已在运行返回 (None, port)。
 
@@ -395,7 +486,8 @@ def bind_server(preferred_port: int):
     另在尝试绑定前先 ping 一次，双保险且免走异常路径。
     """
     if _ping_ours(preferred_port):
-        log.info("启动器已在运行（端口 %s），聚焦浏览器后退出", preferred_port)
+        log.info("启动器已在运行（端口 %s），通知聚焦窗口后退出", preferred_port)
+        _focus_existing(preferred_port)
         return None, preferred_port
     port = preferred_port
     for _attempt in range(21):
@@ -406,7 +498,8 @@ def bind_server(preferred_port: int):
             if e.errno not in (10048,) and getattr(e, "winerror", None) not in (10048,):
                 raise
             if _ping_ours(port):
-                log.info("启动器已在运行（端口 %s），聚焦浏览器后退出", port)
+                log.info("启动器已在运行（端口 %s），通知聚焦窗口后退出", port)
+                _focus_existing(port)
                 return None, port
             log.warning("端口 %s 被其他程序占用，尝试 %s", port, port + 1)
             port += 1
@@ -420,7 +513,7 @@ def bind_server(preferred_port: int):
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Claude Desktop 模型启动器（本地 Web GUI）")
     parser.add_argument("--port", type=int, default=None, help="指定端口（默认沿用上次）")
-    parser.add_argument("--no-browser", action="store_true", help="启动时不自动打开浏览器")
+    parser.add_argument("--no-browser", action="store_true", help="启动时不打开 GUI 窗口（仅后台服务）")
     args = parser.parse_args(argv)
 
     core.setup_logging()
@@ -429,8 +522,7 @@ def main(argv=None) -> int:
     server, port = bind_server(preferred)
     url = f"http://127.0.0.1:{port}/"
     if server is None:
-        # 已有实例：只聚焦浏览器
-        webbrowser.open(url)
+        # 已有实例：bind_server 已通知其聚焦窗口
         return 0
 
     with _mutation_lock:
@@ -440,14 +532,18 @@ def main(argv=None) -> int:
     threading.Thread(target=server.serve_forever, name="http", daemon=True).start()
     log.info("%s v%s 已启动: %s", core.APP_NAME, core.APP_VERSION, url)
     if not args.no_browser:
-        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
-
-    try:
-        while True:
-            time.sleep(3600)
-    except KeyboardInterrupt:
-        log.info("收到中断信号，退出")
-        server.shutdown()
+        # 主线程跑 tkinter 主循环；窗口关闭 → 服务随之退出（桌面端不受影响）
+        try:
+            _open_gui_window(url)
+        except KeyboardInterrupt:
+            log.info("收到中断信号，退出")
+    else:
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            log.info("收到中断信号，退出")
+    server.shutdown()
     return 0
 
 

@@ -9,3 +9,4 @@ __pycache__/
 # QA / 调试残留
 _fail.json
 _launch_req.json
+_gui_check.js

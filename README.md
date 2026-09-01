@@ -1,6 +1,6 @@
 # Claude Desktop 模型启动器
 
-本地 Web GUI，通过界面切换 **Claude Desktop（claude.ai 客户端）** 的后端与模型：
+本地原生窗口 GUI（tkinter），通过界面切换 **Claude Desktop（claude.ai 客户端）** 的后端与模型：
 选 profile → 一键「关闭旧实例 → 改写受管配置 → 重新启动」。适合第三方端点额度耗尽、账号异常时的快速切换。
 
 ## 切换机制（重要）
@@ -28,7 +28,8 @@
    ```powershell
    powershell -ExecutionPolicy Bypass -File "D:\airesearch\AI工具链部署\claude-desktop-model-launcher\scripts\take_over_start_menu.ps1"
    ```
-2. 点击开始菜单的 **Claude** 图标 → 自动打开浏览器进入 GUI（无控制台窗口）。
+2. 点击开始菜单的 **Claude** 图标 → 自动打开**原生窗口**（tkinter，真正的程序窗口，无浏览器痕迹）进入 GUI。建议把该图标右键「固定到任务栏」，一点即出窗口；重复点击只会把已有窗口唤到前台。
+3. 顶栏有**浅色/深色主题切换按钮**，选择持久化在 `config/ui.json`；深色配色按 Claude 客户端截图像素实测，浅色为 Claude 设计规范值。
 3. 左侧选一个 profile，点「一键切换并启动」。
 4. 也可以不接管快捷方式，直接双击运行 `launcher.py`（或 `python launcher.py` 调试）。
 
@@ -94,4 +95,4 @@ powershell -ExecutionPolicy Bypass -File "D:\airesearch\AI工具链部署\claude
 
 ## 技术实现
 
-系统 Python 3.13 标准库 only（`http.server` + winreg + subprocess），无 venv、无 pip 依赖。桌面端启动链：根 stub `claude.exe` → Update.exe → 最新 `app-x.y.z\claude.exe`；进程查杀按 `ExecutablePath` 前缀过滤，绝不误杀 Claude Code CLI 的同名进程。3p 客户端推理端点来自 `configLibrary` 受管配置（对 app.asar 1.40609.0 反查证实），启动流程 = 杀进程 → 原子改写 `_meta.json`/条目文件（tmp + `os.replace`）→ 带环境变量兜底启动。
+系统 Python 3.13 标准库 only（`http.server` + winreg + subprocess），无 venv、无 pip 依赖。GUI 是 **tkinter 原生窗口**（`gui.py`，tkinter 随系统 Python 安装）；tkinter 不可用时自动退回 Edge 应用模式窗口（`msedge --app=<url>`），web 版界面仍可通过 `http://127.0.0.1:8765/` 访问。窗口/任务栏图标取自 `web/icon.ico`。桌面端启动链：根 stub `claude.exe` → Update.exe → 最新 `app-x.y.z\claude.exe`；进程查杀按 `ExecutablePath` 前缀过滤，绝不误杀 Claude Code CLI 的同名进程。3p 客户端推理端点来自 `configLibrary` 受管配置（对 app.asar 1.40609.0 反查证实），启动流程 = 杀进程 → 原子改写 `_meta.json`/条目文件（tmp + `os.replace`）→ 带环境变量兜底启动。
