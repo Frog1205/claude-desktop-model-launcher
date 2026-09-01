@@ -456,9 +456,10 @@ def _mac_find_desktop_processes() -> list:
     过滤标记取已安装 bundle 的「<名称>.app/Contents/MacOS/」——绝不按进程名全杀
     （Claude Code CLI 进程名也含 claude，会误杀）。
     """
-    bundle, _binary = _detect_mac_bundle()
-    if bundle is None:
+    detected = _detect_mac_bundle()
+    if not detected:
         return []  # 未安装 Claude Desktop，自然无进程
+    bundle, _binary = detected
     marker = f"{bundle.name}/Contents/MacOS/"
     try:
         out = subprocess.run(["ps", "-Ao", "pid=,command="],
