@@ -517,8 +517,11 @@ def find_desktop_processes() -> list:
 def running_app_dir() -> str:
     """当前运行中的 app 版本目录名（如 app-1.40609.0）；未运行返回 None。"""
     if IS_MAC:
-        bundle, _binary = _detect_mac_bundle()
-        return bundle.name if bundle is not None else None
+        detected = _detect_mac_bundle()
+        if not detected:
+            return None
+        bundle, _binary = detected
+        return bundle.name
     for p in find_desktop_processes():
         name = Path(p["path"]).parent.name
         if name.startswith("app-"):
@@ -602,9 +605,10 @@ def build_child_env(profile: dict) -> dict:
 
 def _mac_launch(env: dict):
     """macOS 启动：直接 Popen app bundle 二进制（`open -a` 不传递自定义环境变量）。"""
-    bundle, binary = _detect_mac_bundle()
-    if bundle is None or binary is None:
+    detected = _detect_mac_bundle()
+    if not detected:
         return False, "找不到 Claude Desktop（/Applications/Claude.app 不存在？）"
+    bundle, binary = detected
     try:
         subprocess.Popen(
             [str(binary)], cwd=str(binary.parent), env=env,
