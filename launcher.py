@@ -19,6 +19,10 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+# embeddable Python（._pth 隔离模式）不会把脚本所在目录放进 sys.path，
+# 手动补上，保证发布 zip 内嵌 Python 等任何运行方式都能 import core/desktop。
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 import core
 import desktop
 

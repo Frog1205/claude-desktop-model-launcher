@@ -103,12 +103,15 @@ claude-desktop-model-launcher/
 ├── desktop.py            Windows/macOS 双平台：进程击杀、启动、受管配置库读写、网关路由映射
 ├── web/index.html        网页版 fallback UI（单文件，零依赖）
 ├── web/icon.ico          窗口/任务栏图标
+├── 启动.bat              Windows zip 版的双击入口（优先系统 pythonw，退回内嵌 Python）
 ├── AGENT.md              交给 WorkBuddy/Codex 等 AI Agent 的执行手册
-├── macos/run.command     macOS 双击启动脚本
-├── scripts/take_over_start_menu.ps1   接管开始菜单 Claude 图标（先备份）
-├── scripts/rollback_start_menu.ps1    还原快捷方式（-ResetToOriginal 重建原样）
+├── macos/run.command     macOS 双击启动脚本（多路径 python3 探测）
+├── scripts/take_over_start_menu.ps1   开发机：接管开始菜单 Claude 图标（先备份）
+├── scripts/rollback_start_menu.ps1    开发机：还原快捷方式（-ResetToOriginal 重建原样）
+├── scripts/build_release.py           构建 win/mac 发布 zip（自动下载 embeddable Python）
 ├── config/               运行时生成（profiles.json / state.json / ui.json / backups）—— 整目录 gitignore
-└── logs/                 运行时生成（launcher.log）—— gitignore
+├── logs/                 运行时生成（launcher.log）—— gitignore
+└── build/                发布构建产物（embed Python / release zip）—— gitignore
 ```
 
 ## 5. 新增一个厂商（步骤）
@@ -141,7 +144,41 @@ claude-desktop-model-launcher/
 - 浅色 = Claude 设计 token 近似值，未经像素实测。
 - 换肤 = 取消全部 after 轮询 → 销毁重建控件 → 恢复选中项与日志；持久化在 `config/ui.json`。
 
-## 9. Git 提交清单（Agent 协作必读）
+## 9. 开发机集成（Windows 开始菜单接管，可选）
+
+只适合本机自用（开发机）。发布给别人的 zip 不需要此步骤（zip 版入口是 `启动.bat`）。
+
+- 接管：在项目根目录运行
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File "scripts\take_over_start_menu.ps1"
+  ```
+  点开始菜单 Claude 图标 → 打开本工具窗口（重复点击只聚焦，单实例）。
+  脚本会先备份原快捷方式到 `config/backups/`；客户端大版本更新后图标失效时重跑一次即可。
+- 回滚：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File "scripts\rollback_start_menu.ps1"              # 还原最近备份
+  powershell -ExecutionPolicy Bypass -File "scripts\rollback_start_menu.ps1" -ResetToOriginal  # 重建原样
+  ```
+
+## 10. 发布打包与 Release
+
+```bash
+python scripts/build_release.py   # 在项目根目录运行
+```
+
+- 产物：`build/release/claude-desktop-model-launcher-win-x64.zip`（内嵌 python.org
+  embeddable 3.13，约 10MB，无 tkinter → GUI 自动退回 Edge 应用模式）与
+  `claude-desktop-model-launcher-mac-apple-silicon.zip`（run.command 以 0755 权限入包）。
+- 排除项：config/、logs/、build/、__pycache__、`_*.json`/`_*.js` 调试残留。
+- 发布：改版本号 `core.APP_VERSION` → 构建 → 打 tag → 上传资产：
+  ```bash
+  git tag v1.0.0 && git push origin v1.0.0
+  gh release create v1.0.0 build/release/*.zip --title "v1.0.0" --notes "..."
+  ```
+- 内嵌 Python 版本号在 `build_release.py` 的 `PYTHON_EMBED_VERSION`（与 python.org
+  最新 3.13.x 保持一致；emscript 下载走 https://www.python.org/ftp/python/）。
+
+## 11. Git 提交清单（Agent 协作必读）
 
 提交前逐项确认：
 
