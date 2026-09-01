@@ -7,7 +7,8 @@ MiniMax / DeepSeek / GLM / 通义千问 / OpenAI-Next / 官方 claude.ai。
 - 账号要重新登录？切「官方 claude.ai」模式。
 - 多个后端轮流用？每个后端一个方案（profile），点一下就换。
 
-> 读源码、扩展厂商、让 AI Agent 协助维护？看 **[DEVELOPER.md](DEVELOPER.md)**。
+> 读源码、扩展厂商？看 **[DEVELOPER.md](DEVELOPER.md)**。
+> 把操作交给 WorkBuddy / Codex 等 AI Agent 执行？把 **[AGENT.md](AGENT.md)** 发给它即可。
 
 ## 第一次使用（3 步）
 
@@ -64,6 +65,23 @@ setx MINIMAX_API_KEY "你的key"
 | 开始菜单图标打不开窗口 | 客户端大版本更新后需重跑一次接管脚本（同上命令） |
 | 客户端提示额度/账号错误 | 换一个方案（如切 DeepSeek），或切「官方 claude.ai」重新登录账号 |
 | 想恢复原样 | 运行回滚脚本：`powershell -ExecutionPolicy Bypass -File "D:\airesearch\AI工具链部署\claude-desktop-model-launcher\scripts\rollback_start_menu.ps1"` |
+
+## macOS（Apple Silicon）安装
+
+1. **前提**：Mac 上已安装 Claude Desktop（`/Applications/Claude.app`）。
+2. **拷贝项目**：把整个 `claude-desktop-model-launcher` 文件夹拷到 Mac（或从 GitHub 下载）。
+3. **安装 Python**（建议，界面更好用）：到 [python.org](https://www.python.org/downloads/) 下载 macOS 版 Python 3.13 并安装。
+   不装也能用：界面会退化成浏览器网页版，功能完全一样。
+4. **启动**：双击 `macos/run.command`（首次右键 → 打开 → 打开）。
+5. 之后和 Windows 完全一样：左侧选方案 → 「一键切换并启动」→ 在模型选择器选档位聊天。
+6. **配置 key**（和 Windows 的 setx 对应）：在终端执行 `open -e ~/.zshrc`，加一行
+   ```bash
+   export MINIMAX_API_KEY="你的key"
+   ```
+   保存后回窗口点「检测」即可（不用重启窗口）。或者直接在窗口里用明文 key。
+
+> ⚠ macOS 版本按 Electron 平台标准映射开发，**尚未在 Mac 实机实测**。第一次使用如遇异常，
+> 请把窗口底部日志发回，实测清单见 DEVELOPER.md「平台差异」节。
 
 ## 协议
 

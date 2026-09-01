@@ -1,32 +1,55 @@
 # -*- coding: utf-8 -*-
-"""桌面端控制：环境变量解析（winreg 实时读）、进程查杀（路径前缀过滤）、带 env 启动、存活探测。
+"""桌面端控制：环境变量解析（winreg 实时读 / mac 读 shell 启动脚本）、进程查杀
+（Windows 按 ExecutablePath 前缀过滤；macOS 按 app bundle 名过滤）、带 env 启动、存活探测。
 
-安全铁律：
-- 击杀一律按 ExecutablePath 前缀 ``AnthropicClaude\\*`` 过滤，绝不用 ``taskkill /IM claude.exe``
-  （CLI 的 npm claude.exe 同名，会误杀）。
-- 启动永远用根 stub（claude.exe → Update.exe → 最新 app-x.y.z），不写死版本号。
+支持 Windows 与 macOS（Apple Silicon/Intel）。macOS 分支未经 Mac 实机实测（置信度中），
+关键推断在行内注释标注，实测清单见 DEVELOPER.md「平台差异」节。
+
+安全铁律（两平台一致）：
+- 击杀一律按「安装路径标记」过滤——Windows 用 ``AnthropicClaude\\*`` 前缀，macOS 用
+  ``<bundle>.app/Contents/MacOS/`` 标记——绝不按进程名全杀（CLI 的 claude 同名，会误杀）。
+- Windows 启动永远用根 stub（claude.exe → Update.exe → 最新 app-x.y.z），不写死版本号；
+  macOS 直接 Popen app bundle 二进制（``open -a`` 不传递自定义环境变量）。
 - 环境变量只通过 ``Popen(env=...)`` 传给子进程，绝不 setx / 改注册表 / 写 shell 配置。
 """
 import base64
 import json
 import logging
 import os
+import re
 import shutil
+import signal
 import subprocess
+import sys
 import time
 import uuid
-import winreg
 from pathlib import Path
+
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+
+if IS_WIN:
+    import winreg
 
 import core
 from core import ANTHROPIC_ENV_VARS, mask_key
 
 log = logging.getLogger(__name__)
 
-DESKTOP_ROOT = Path(os.environ.get("LOCALAPPDATA", "")) / "AnthropicClaude"
-DESKTOP_STUB = DESKTOP_ROOT / "claude.exe"
+if IS_WIN:
+    DESKTOP_ROOT = Path(os.environ.get("LOCALAPPDATA", "")) / "AnthropicClaude"
+    DESKTOP_STUB = DESKTOP_ROOT / "claude.exe"
+else:
+    DESKTOP_ROOT = None  # macOS 上由 _detect_mac_bundle() 动态探测
+    DESKTOP_STUB = None
 
-CREATE_NO_WINDOW = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0x08000000
+CREATE_NO_WINDOW = (subprocess.CREATE_NO_WINDOW
+                    if IS_WIN and hasattr(subprocess, "CREATE_NO_WINDOW") else 0)
+
+
+def _hidden_run_kwargs() -> dict:
+    """Windows 上隐藏子进程控制台窗口；POSIX 不能传 creationflags（会抛 ValueError）。"""
+    return {"creationflags": CREATE_NO_WINDOW} if IS_WIN else {}
 
 # ---------------------------------------------------------------------------
 # 3p 受管配置库（configLibrary）—— 桌面端推理端点的真正来源
@@ -42,7 +65,50 @@ CREATE_NO_WINDOW = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO
 # - 条目 id 形如 00000000-0000-4000-8000-000000XXXXXX，_meta.json 的 appliedId
 #   决定生效条目；桌面端运行时独占配置库，必须「杀进程 → 改写 → 启动」严格按序。
 
-GATEWAY_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Claude-3p" / "configLibrary"
+# ---- macOS 平台常量（未经 Mac 实测，置信度中）----
+# app bundle 候选（官方 Claude / 3p 版），二进制取 Contents/MacOS 下第一个可执行文件；
+# 受管配置库路径按 Electron 平台标准映射推断（Windows %LOCALAPPDATA%\Claude-3p
+# → macOS ~/Library/Application Support/Claude-3p）。配置库不存在（官方 1p 版）时
+# 自动降级为纯环境变量注入模式（launcher 已按 gateway_available() 分支）。
+MAC_APP_CANDIDATES = (
+    "/Applications/Claude.app",
+    "/Applications/Claude-3p.app",
+    os.path.expanduser("~/Applications/Claude.app"),
+)
+MAC_GATEWAY_CANDIDATES = (
+    os.path.expanduser("~/Library/Application Support/Claude-3p/configLibrary"),
+    os.path.expanduser("~/Library/Application Support/Claude/configLibrary"),
+)
+MAC_ENV_RC_FILES = (".zshenv", ".zshrc", ".zprofile", ".bash_profile")
+
+_mac_bundle = None  # 缓存 (bundle_path, binary_path)；未找到时为 None
+
+
+def _detect_mac_bundle():
+    """探测已安装的 Claude.app（含 Contents/MacOS 下第一个可执行文件），结果缓存。"""
+    global _mac_bundle
+    if _mac_bundle is not None:
+        return _mac_bundle
+    for cand in MAC_APP_CANDIDATES:
+        bundle = Path(cand)
+        macos_dir = bundle / "Contents" / "MacOS"
+        if not macos_dir.is_dir():
+            continue
+        try:
+            for exe in sorted(macos_dir.iterdir()):
+                if exe.is_file() and os.access(exe, os.X_OK):
+                    _mac_bundle = (bundle, exe)
+                    return _mac_bundle
+        except OSError:
+            continue
+    return None
+
+
+if IS_MAC:
+    GATEWAY_DIR = next((Path(c) for c in MAC_GATEWAY_CANDIDATES if Path(c).exists()),
+                       Path(MAC_GATEWAY_CANDIDATES[0]))
+else:
+    GATEWAY_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Claude-3p" / "configLibrary"
 GATEWAY_META = GATEWAY_DIR / "_meta.json"
 
 # 各预设网关是否支持 /v1/models 模型发现（实测：MiniMax 支持；DeepSeek 404 不支持）。
@@ -292,11 +358,45 @@ def _read_reg(root, subkey, name):
         return None
 
 
-def resolve_env_var(name: str):
-    """实时读取环境变量：HKCU → HKLM → 当前进程。返回 (value, scope)。
+def _mac_env_from_rc(name: str):
+    """macOS：从 shell 启动脚本解析 export 行（GUI 从 Finder 启动时进程 env 不含用户变量）。
 
-    用 winreg 而不是 os.environ 快照：用户刚 setx 完无需重启 GUI 也能读到。
+    支持 `export KEY="value"` / `export KEY=value`，按 .zshenv → .zshrc → .zprofile
+    → .bash_profile 顺序取第一个命中；多行续写不支持（够用即可）。
     """
+    pattern = re.compile(r"^\s*export\s+" + re.escape(name) + r"\s*=\s*(.+?)\s*$")
+    for rc_name in MAC_ENV_RC_FILES:
+        rc = Path.home() / rc_name
+        try:
+            text = rc.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            m = pattern.match(line)
+            if not m:
+                continue
+            value = m.group(1).strip()
+            if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0]:
+                value = value[1:-1]
+            value = re.sub(r"\s+#.*$", "", value)  # 去掉行尾注释
+            return value, f"~/{rc_name}"
+    return None, None
+
+
+def resolve_env_var(name: str):
+    """实时读取环境变量。返回 (value, scope)。
+
+    Windows：HKCU → HKLM → 当前进程（winreg 实时读，用户刚 setx 完无需重启 GUI）。
+    macOS：当前进程 → shell 启动脚本（.zshenv/.zshrc/.zprofile/.bash_profile）。
+    """
+    if IS_MAC:
+        value = os.environ.get(name)
+        if value:
+            return value, "当前进程"
+        value, scope = _mac_env_from_rc(name)
+        if value is not None:
+            return value, scope
+        return None, None
     value = _read_reg(winreg.HKEY_CURRENT_USER, "Environment", name)
     if value is not None:
         return value, "用户级环境变量"
@@ -316,9 +416,10 @@ def resolve_profile_key(profile: dict):
         value, _scope = resolve_env_var(profile["authTokenEnvVar"])
         if value:
             return value, mask_key(value), None
-        return None, "", (
-            f"环境变量 {profile['authTokenEnvVar']} 不存在。"
-            "请在 Windows 系统设置中创建该变量（setx），或在编辑区改用明文 key")
+        hint = ("请把 key 写入 ~/.zshrc（export 变量名=\"你的key\"），或改用明文 key"
+                if IS_MAC else
+                "请在 Windows 系统设置中创建该变量（setx），或在编辑区改用明文 key")
+        return None, "", (f"环境变量 {profile['authTokenEnvVar']} 不存在。{hint}")
     if profile.get("authTokenLiteral"):
         return profile["authTokenLiteral"], mask_key(profile["authTokenLiteral"]), None
     return None, "", "未配置 key：请填写 key 的环境变量名，或启用明文 key"
@@ -335,7 +436,7 @@ def _run_ps(script: str, timeout: int = 60):
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive",
              "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
-            capture_output=True, timeout=timeout, creationflags=CREATE_NO_WINDOW)
+            capture_output=True, timeout=timeout, **_hidden_run_kwargs())
     except FileNotFoundError:
         log.error("找不到 powershell.exe")
         return None, None
@@ -349,8 +450,40 @@ def _run_ps(script: str, timeout: int = 60):
     return out, err
 
 
+def _mac_find_desktop_processes() -> list:
+    """macOS 进程查找：ps -Ao pid=,command= 按 bundle 名过滤。
+
+    过滤标记取已安装 bundle 的「<名称>.app/Contents/MacOS/」——绝不按进程名全杀
+    （Claude Code CLI 进程名也含 claude，会误杀）。
+    """
+    bundle, _binary = _detect_mac_bundle()
+    if bundle is None:
+        return []  # 未安装 Claude Desktop，自然无进程
+    marker = f"{bundle.name}/Contents/MacOS/"
+    try:
+        out = subprocess.run(["ps", "-Ao", "pid=,command="],
+                             capture_output=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        log.error("ps 执行失败，进程状态未知")
+        return []
+    result = []
+    for line in out.decode("utf-8", errors="replace").splitlines():
+        if marker not in line:
+            continue
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2:
+            continue
+        try:
+            result.append({"pid": int(parts[0]), "path": parts[1].split(" ")[0]})
+        except ValueError:
+            continue
+    return result
+
+
 def find_desktop_processes() -> list:
-    """查找桌面端进程（按 ExecutablePath 前缀）。返回 [{"pid": int, "path": str}]。"""
+    """查找桌面端进程。返回 [{"pid": int, "path": str}]。"""
+    if IS_MAC:
+        return _mac_find_desktop_processes()
     prefix = str(DESKTOP_ROOT).replace("'", "''")
     script = (
         "$ErrorActionPreference='SilentlyContinue'\n"
@@ -382,6 +515,9 @@ def find_desktop_processes() -> list:
 
 def running_app_dir() -> str:
     """当前运行中的 app 版本目录名（如 app-1.40609.0）；未运行返回 None。"""
+    if IS_MAC:
+        bundle, _binary = _detect_mac_bundle()
+        return bundle.name if bundle is not None else None
     for p in find_desktop_processes():
         name = Path(p["path"]).parent.name
         if name.startswith("app-"):
@@ -399,6 +535,26 @@ def _wait_gone(pids: set, seconds: float) -> bool:
     return False
 
 
+def _mac_kill(pids: set):
+    """macOS 击杀：SIGTERM → 等待 → SIGKILL 兜底。"""
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+    if _wait_gone(pids, 8):
+        return True, f"已关闭 {len(pids)} 个桌面端进程"
+    log.warning("SIGTERM 后仍有存活，降级 SIGKILL")
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    if _wait_gone(pids, 3):
+        return True, "SIGKILL 兜底关闭成功"
+    return False, "仍有桌面端进程存活，请手动关闭 Claude Desktop 后重试"
+
+
 def kill_desktop():
     """关闭桌面端。返回 (ok, message)。"""
     procs = find_desktop_processes()
@@ -406,6 +562,8 @@ def kill_desktop():
         return True, "桌面端未在运行"
     pids = {p["pid"] for p in procs}
     log.info("关闭桌面端：%d 个进程（PID %s）", len(pids), ", ".join(str(p) for p in sorted(pids)))
+    if IS_MAC:
+        return _mac_kill(pids)
     _run_ps(
         "$ErrorActionPreference='SilentlyContinue'\n"
         f"Stop-Process -Id {','.join(str(p) for p in pids)} -Force\n"
@@ -416,7 +574,7 @@ def kill_desktop():
     for pid in pids:
         subprocess.run(
             ["taskkill", "/F", "/T", "/PID", str(pid)],
-            capture_output=True, creationflags=CREATE_NO_WINDOW)
+            capture_output=True, **_hidden_run_kwargs())
     if _wait_gone(pids, 3):
         return True, "taskkill 兜底关闭成功"
     return False, "仍有桌面端进程存活，请手动关闭 Claude Desktop 后重试"
@@ -441,13 +599,31 @@ def build_child_env(profile: dict) -> dict:
     return env
 
 
+def _mac_launch(env: dict):
+    """macOS 启动：直接 Popen app bundle 二进制（`open -a` 不传递自定义环境变量）。"""
+    bundle, binary = _detect_mac_bundle()
+    if bundle is None or binary is None:
+        return False, "找不到 Claude Desktop（/Applications/Claude.app 不存在？）"
+    try:
+        subprocess.Popen(
+            [str(binary)], cwd=str(binary.parent), env=env,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        log.error("启动失败: %s", e)
+        return False, f"启动失败: {e}"
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if find_desktop_processes():
+            return True, "桌面端已启动"
+        time.sleep(0.5)
+    return False, "启动超时：10s 内未检测到桌面端进程"
+
+
 def launch_desktop(profile: dict):
     """带 profile 环境变量启动桌面端。返回 (ok, message)。
 
-    要求调用方已先 kill_desktop()（Squirrel 单实例：旧进程活着时新 env 不生效）。
+    要求调用方已先 kill_desktop()（单实例：旧进程活着时新 env 不生效）。
     """
-    if not DESKTOP_STUB.exists():
-        return False, f"找不到 Claude Desktop 启动器: {DESKTOP_STUB}"
     env = build_child_env(profile)
     if profile.get("official"):
         log.info("以官方模式启动桌面端（不注入任何环境变量）")
@@ -458,10 +634,15 @@ def launch_desktop(profile: dict):
         env["ANTHROPIC_AUTH_TOKEN"] = key
         log.info("启动桌面端: profile=%s baseUrl=%s key=%s",
                  profile.get("name"), profile.get("baseUrl"), preview)
+    if IS_MAC:
+        return _mac_launch(env)
+    if not DESKTOP_STUB.exists():
+        return False, f"找不到 Claude Desktop 启动器: {DESKTOP_STUB}"
     try:
         subprocess.Popen(
             [str(DESKTOP_STUB)], cwd=str(DESKTOP_ROOT), env=env,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            **_hidden_run_kwargs())
     except OSError as e:
         log.error("启动失败: %s", e)
         return False, f"启动失败: {e}"

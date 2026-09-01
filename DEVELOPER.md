@@ -1,7 +1,7 @@
 # Claude Desktop 模型启动器 —— 开发者 / Agent 手册
 
-本手册面向需要**读源码、扩展厂商、审计安全、或让 AI Agent 协助维护**的读者。
-普通用户请看 [README.md](README.md)。
+本手册面向需要**读源码、扩展厂商、审计安全、或协助维护**的读者。
+普通用户请看 [README.md](README.md)；把操作交给 WorkBuddy / Codex 等 AI Agent 执行请看 [AGENT.md](AGENT.md)。
 
 ## 1. 架构总览
 
@@ -55,6 +55,28 @@ app.asar 里的校验（`ro()` 正则）会剔除含厂商词（deepseek/minimax
 - 启动链：根 stub `claude.exe` → Update.exe → 最新 `app-x.y.z\claude.exe`（版本目录会漂移，代码一律用根 stub，不写死版本号）。
 - 杀进程必须按 `ExecutablePath` 前缀 `...\AnthropicClaude\*` 过滤——**绝不 `taskkill /IM claude.exe`**（Claude Code CLI 的 npm claude.exe 同名，会误杀）。
 
+### 2.4 平台差异（Windows / macOS）
+
+macOS（Apple Silicon/Intel）分支已实现，**未经 Mac 实机实测**，推断处置信度中：
+
+| 事项 | Windows | macOS |
+|---|---|---|
+| 桌面端形态 | `%LOCALAPPDATA%\AnthropicClaude\` 根 stub | app bundle（候选 `MAC_APP_CANDIDATES`：/Applications/Claude.app 等），二进制取 Contents/MacOS 下第一个可执行 |
+| 受管配置库 | `%LOCALAPPDATA%\Claude-3p\configLibrary` | `~/Library/Application Support/Claude-3p/configLibrary`（Electron 平台标准映射；不存在时自动降级纯 env 注入） |
+| 进程查找/击杀 | PowerShell Get-CimInstance + 路径前缀 | `ps -Ao pid=,command=` + `<bundle>.app/Contents/MacOS/` 标记 + SIGTERM→SIGKILL |
+| 启动 | Popen 根 stub（带 env） | Popen bundle 二进制（`open -a` 不传递自定义 env） |
+| key 解析 | winreg HKCU→HKLM→进程 | 进程 env → `~/.zshenv/.zshrc/.zprofile/.bash_profile` 的 export 行 |
+| GUI | tkinter → Edge 应用模式 | tkinter（需 python.org Python）→ 默认浏览器 web 版 |
+| 端口占用 errno | 10048 | 48（已兼容） |
+
+**macOS 实测清单**（拿到 Mac 依次验证，每项过了才改下一项）：
+
+1. `python3 -c "import desktop; print(desktop.gateway_available(), desktop._detect_mac_bundle())"` —— 配置库是否在、bundle 是否探测到；
+2. 启动服务后 `curl -s http://127.0.0.1:8765/api/status` 正常返回；
+3. 切 DeepSeek 一键启动，三证据：客户端日志 apiHost、模型选择器有档位、发消息成功；
+4. 官方模式来回切换正常；杀桌面端后确认 CLI 进程无损（`pgrep -fl node | grep claude`）；
+5. 双击 `macos/run.command` 能开窗口，终端关闭后 GUI 存活。
+
 ## 3. HTTP API
 
 | 方法 | 路径 | 说明 |
@@ -78,9 +100,11 @@ claude-desktop-model-launcher/
 ├── launcher.py           入口：单实例检测 → HTTP 服务 → GUI 主循环
 ├── gui.py                tkinter 原生窗口（深浅主题 / 三态标识 / 增量日志）
 ├── core.py               预设、profiles.json/state.json 读写、key 脱敏、环形日志
-├── desktop.py            进程击杀（路径过滤）、启动、受管配置库读写、网关路由映射
+├── desktop.py            Windows/macOS 双平台：进程击杀、启动、受管配置库读写、网关路由映射
 ├── web/index.html        网页版 fallback UI（单文件，零依赖）
 ├── web/icon.ico          窗口/任务栏图标
+├── AGENT.md              交给 WorkBuddy/Codex 等 AI Agent 的执行手册
+├── macos/run.command     macOS 双击启动脚本
 ├── scripts/take_over_start_menu.ps1   接管开始菜单 Claude 图标（先备份）
 ├── scripts/rollback_start_menu.ps1    还原快捷方式（-ResetToOriginal 重建原样）
 ├── config/               运行时生成（profiles.json / state.json / ui.json / backups）—— 整目录 gitignore

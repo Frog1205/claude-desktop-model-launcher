@@ -52,7 +52,14 @@ def _open_gui_window(url: str) -> None:
 
 
 def _open_edge_app(url: str) -> None:
-    """Edge 应用模式窗口（无地址栏/标签页）；Edge 不可用时退回默认浏览器。"""
+    """Edge 应用模式窗口（无地址栏/标签页）；Edge 不可用时退回默认浏览器。
+
+    macOS 上没有可靠的 Edge 应用模式，直接用默认浏览器打开（web 版界面）。
+    """
+    if sys.platform == "darwin":
+        webbrowser.open(url)
+        log.info("macOS：已用默认浏览器打开界面 %s", url)
+        return
     for exe in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
                 r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"):
         if os.path.isfile(exe):
@@ -495,7 +502,8 @@ def bind_server(preferred_port: int):
             server = LauncherServer(("127.0.0.1", port), Handler)
             return server, port
         except OSError as e:
-            if e.errno not in (10048,) and getattr(e, "winerror", None) not in (10048,):
+            # 端口占用：Windows 10048（WSAEADDRINUSE）/ POSIX 48（EADDRINUSE）
+            if e.errno not in (10048, 48) and getattr(e, "winerror", None) not in (10048,):
                 raise
             if _ping_ours(port):
                 log.info("启动器已在运行（端口 %s），通知聚焦窗口后退出", port)

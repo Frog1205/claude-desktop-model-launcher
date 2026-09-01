@@ -12,6 +12,7 @@
 import json
 import logging
 import queue
+import sys
 import threading
 import time
 import tkinter as tk
@@ -830,10 +831,11 @@ class App:
             self.root.lift()
             self.root.attributes("-topmost", True)
             self.root.after(250, lambda: self.root.attributes("-topmost", False))
-            import ctypes
-            hwnd = ctypes.windll.user32.GetAncestor(self.root.winfo_id(), 2)
-            ctypes.windll.user32.ShowWindow(hwnd, 9)      # SW_RESTORE
-            ctypes.windll.user32.SetForegroundWindow(hwnd)
+            if sys.platform == "win32":
+                import ctypes
+                hwnd = ctypes.windll.user32.GetAncestor(self.root.winfo_id(), 2)
+                ctypes.windll.user32.ShowWindow(hwnd, 9)      # SW_RESTORE
+                ctypes.windll.user32.SetForegroundWindow(hwnd)
         except Exception:
             log.warning("抬升窗口失败", exc_info=True)
 
