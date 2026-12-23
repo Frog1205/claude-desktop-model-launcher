@@ -57,6 +57,9 @@ def _iter_project_files():
 def _add_file(zf: zipfile.ZipFile, src: Path, arcname: str, mode: int = 0o644) -> None:
     info = zipfile.ZipInfo(arcname)
     info.compress_type = zipfile.ZIP_DEFLATED
+    # 固定标记为 Unix 来源：在 Windows 上默认是 0，解压工具会忽略下面的 0755，
+    # Mac 用户双击 run.command 会提示没有权限。
+    info.create_system = 3
     info.external_attr = (stat.S_IFREG | mode) << 16
     zf.writestr(info, src.read_bytes())
 
